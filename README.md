@@ -1,106 +1,103 @@
 # AgentDigest
 
-A personal knowledge system that ingests content (articles, videos, docs, websites), processes it with AI agents, and lets you ask questions over your own library with cited answers.
+AgentDigest is a personal knowledge base with retrieval-augmented generation (RAG). You feed it sources — web articles or YouTube videos — and it ingests, chunks, and embeds their content. You can then ask questions in plain English and get answers grounded strictly in your own saved sources, with citations back to where each answer came from.
 
-> **Status: early scaffolding.** The backend and frontend projects are bootstrapped and running, but the AI agent pipeline, data stores, and deployment infrastructure described below are the target architecture and not yet implemented. See [Current Status](#current-status) for what actually exists today.
+## How it works
+
+1. **Add a source** — paste a URL (a web article or a YouTube link) or raw text.
+2. **Ingestion** — the backend scrapes the page (or pulls the YouTube transcript), splits the text into overlapping chunks, and embeds each chunk with Google Gemini.
+3. **Storage** — chunks and their embeddings are stored in PostgreSQL using the `pgvector` extension.
+4. **Ask a question** — your question is embedded and compared against stored chunks via vector similarity search; the closest, relevant chunks are pulled in as context.
+5. **Answer** — Gemini generates a reply using only that retrieved context, and the response is returned along with the source(s) it was drawn from. If nothing relevant is found, it says so instead of guessing.
 
 ## Repository Structure
 
-This repo contains two independently deployable projects:
-
 ```
 AgentDigest/
-├── AgentDigestAPI/   # NestJS backend — REST API + background worker
-└── AgentDigestUI/    # Angular frontend
+├── AgentDigestAPI/        # NestJS backend — REST API + background worker
+└── AgentDigestUI-react/   # React frontend
 ```
 
 | Project | Stack | Purpose |
 |---|---|---|
-| [AgentDigestAPI](AgentDigestAPI/) | NestJS 11 (Node.js, TypeScript) | Auth, source management, query/knowledge services, agent orchestration |
-| [AgentDigestUI](AgentDigestUI/) | Angular 22 | Dashboard, source upload, knowledge library, chat-style Q&A |
+| [AgentDigestAPI](AgentDigestAPI/) | NestJS 11, TypeScript, Prisma | Source ingestion, chunking, embedding, vector search, chat/RAG endpoints |
+| [AgentDigestUI-react](AgentDigestUI-react/) | React 19, TypeScript, Vite | Add/manage sources, chat-style Q&A UI with cited answers |
 
-## Target Architecture
+> Note: an earlier Angular frontend (`AgentDigestUI/`) has been superseded by the React app above and is no longer actively developed.
 
-The diagram below is the intended end-state architecture this project is being built toward.
+## Tech Stack
 
-```
-Frontend (Angular)
-   │  HTTPS (REST / WebSocket)
-   ▼
-Backend API (Node.js / NestJS)
-   ├─ Auth Service (JWT / Refresh Token)
-   ├─ User & Profile Service
-   ├─ Source Management (upload, links, metadata)
-   ├─ Query Service (ask questions)
-   ├─ Knowledge Service (artifacts, notes, tags)
-   └─ Agent Orchestrator (workflows)
-   │  Internal API (gRPC/REST)
-   ▼
-AI Agents & Processing Layer
-   ├─ Ingestion Agent      — fetches content from URLs, processes uploads
-   ├─ Parsing & Extraction Agent — extracts text/metadata from PDF, HTML, YouTube, DOCX, etc.
-   ├─ Chunking Agent       — splits content into meaningful chunks
-   ├─ Embedding Agent      — generates embeddings for semantic search
-   └─ Reasoning / QA Agent — answers questions using retrieved context + LLM, with citations
-   │
-   ├──► External Services: LLM Provider (OpenAI/Anthropic/local), Embedding Model, Transcription Service (Whisper/Azure Speech)
-   │
-   ▼
-Data Stores
-   ├─ PostgreSQL — users, sources, content metadata, tags/notes, chat history, permissions
-   ├─ Vector Database (pgvector) — embeddings + chunk references
-   ├─ File Storage (MinIO / S3-compatible) — original/extracted files, thumbnails
-   └─ Cache / Queue (Redis) — caching, job queue, session store
-```
-
-**Deployment pipeline (planned):** Dockerized services (frontend, backend, agents, PostgreSQL + pgvector, Redis, MinIO) orchestrated with Kubernetes (k3s/kubeadm), built and deployed via GitHub Actions, self-hosted behind NGINX Ingress with cert-manager for TLS, monitored with Prometheus + Grafana and log aggregation (EFK/Loki).
-
-## Current Status
-
-**AgentDigestAPI**
-- NestJS project scaffolded with separate entry points for an API process (`main-api.ts`) and a background worker process (`main-worker.ts`)
-- Basic `/health` endpoint
-- No database, queue, storage, or agent integrations wired up yet
-
-**AgentDigestUI**
-- Angular project scaffolded with routing configured but no routes/pages defined yet
-- No API integration yet
-
-**Not yet started:** AI agents (ingestion, parsing, chunking, embedding, reasoning/QA), PostgreSQL/pgvector, MinIO, Redis, Docker/Kubernetes manifests, CI/CD pipeline.
+- **Backend:** Node.js, TypeScript, [NestJS](https://nestjs.com/) — separate API process and background worker process
+- **Database:** PostgreSQL with the [`pgvector`](https://github.com/pgvector/pgvector) extension for vector similarity search, via [Prisma](https://www.prisma.io/)
+- **AI/LLM:** Google Gemini (`@google/genai`) for text embeddings and chat completions
+- **Content extraction:** [Cheerio](https://cheerio.js.org/) for HTML scraping, [yt-dlp](https://github.com/yt-dlp/yt-dlp) for YouTube transcript extraction
+- **Frontend:** React 19, TypeScript, Vite, Sass modules, `marked` + `DOMPurify` for safely rendering markdown replies
+- **Infra:** Docker Compose for local PostgreSQL/pgvector
 
 ## Getting Started
 
 ### Prerequisites
-- Node.js `24.18.0` (see [`.nvmrc`](.nvmrc))
-- npm
 
-### Backend (AgentDigestAPI)
+- Node.js `24.18.0` (see [`.nvmrc`](.nvmrc))
+- Docker (for the local PostgreSQL/pgvector database)
+- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) installed and on your `PATH` (used for YouTube transcript extraction)
+- A [Google Gemini API key](https://ai.google.dev/)
+
+### 1. Start the database
+
+```bash
+docker compose up -d
+```
+
+This starts a PostgreSQL instance with the `pgvector` extension enabled (see [`docker-compose.yml`](docker-compose.yml)).
+
+### 2. Configure the backend
+
+Create an `AgentDigestAPI/.env` file with:
+
+```
+DATABASE_URL=postgresql://agentdigest:agentdigest@localhost:5432/agentdigest
+GEMINI_API_KEY=your-gemini-api-key
+```
+
+### 3. Run the backend (AgentDigestAPI)
 
 ```bash
 cd AgentDigestAPI
 npm install
-npm run start:dev        # API process, http://localhost:3000
+npm run db:migrate       # apply Prisma migrations (creates tables + vector columns)
+npm run start:dev        # API process -> http://localhost:3000
 npm run start:worker:dev # background worker process
 ```
 
-### Frontend (AgentDigestUI)
+### 4. Run the frontend (AgentDigestUI-react)
 
 ```bash
-cd AgentDigestUI
+cd AgentDigestUI-react
 npm install
-npm start                # http://localhost:4200
+npm run dev              # -> http://localhost:5173
 ```
+
+Open the frontend in your browser, add a source (a URL or pasted text), and once it's ingested, ask a question about it in the chat panel.
+
+## API Overview
+
+| Endpoint | Description |
+|---|---|
+| `GET /health` | Health check |
+| `GET /sources` | List all saved sources |
+| `GET /sources/:id` | Get a single source |
+| `POST /sources` | Add a source (`{ title?, url?, content? }`) — scrapes/transcribes, then ingests (chunk + embed) |
+| `PUT /sources/:id` | Update a source and re-ingest it |
+| `DELETE /sources/:id` | Delete a source and its chunks |
+| `POST /chat` | Ask a question (`{ message }`) — returns `{ reply, citations }` |
 
 ## Roadmap
 
 - [ ] Auth (JWT / refresh tokens) and user/profile service
-- [ ] PostgreSQL schema for sources, content metadata, tags/notes, chat history
-- [ ] Source ingestion (URL fetch + file upload) and parsing/extraction (PDF, HTML, YouTube, DOCX)
-- [ ] Chunking + embedding pipeline with pgvector
-- [ ] Reasoning/QA agent with cited answers over retrieved context
-- [ ] File storage via MinIO/S3
-- [ ] Redis for caching, job queue, and sessions
-- [ ] Angular pages: Dashboard, Sources/Upload, Library, Ask Questions (chat), Settings
-- [ ] Dockerize all services; Kubernetes manifests
-- [ ] CI/CD via GitHub Actions
-- [ ] Monitoring/alerting (Prometheus + Grafana, log aggregation)
+- [ ] File upload support (PDF, DOCX) in addition to URLs/text
+- [ ] Chat history / conversation persistence
+- [ ] File storage via MinIO/S3 for original/extracted files
+- [ ] Redis for caching and job queueing
+- [ ] Dockerize the API/UI; deployment pipeline (CI/CD, Kubernetes)
+- [ ] Monitoring/alerting
